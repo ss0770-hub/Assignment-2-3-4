@@ -1,150 +1,96 @@
 import java.util.*;
-import java.util.concurrent.*;
 
-class DNSEntry {
-    String domain;
-    String ipAddress;
-    long expiryTime;
+class PlagiarismDetector {
 
-    DNSEntry(String domain, String ipAddress, long ttlSeconds) {
-        this.domain = domain;
-        this.ipAddress = ipAddress;
-        this.expiryTime = System.currentTimeMillis() + (ttlSeconds * 1000);
-    }
+    // 🔹 n-gram size
+    private static final int N = 5;
 
-    boolean isExpired() {
-        return System.currentTimeMillis() > expiryTime;
-    }
-}
+    // 🔹 n-gram → set of document IDs
+    private HashMap<String, Set<String>> index = new HashMap<>();
 
-class DNSCache {
+    // 🔹 document → its n-grams
+    private HashMap<String, List<String>> docNGrams = new HashMap<>();
 
-    // 🔹 LRU Cache using LinkedHashMap
-    private final int capacity;
-    private final LinkedHashMap<String, DNSEntry> cache;
+    // 🔹 Add document to database
+    public void addDocument(String docId, String text) {
+        List<String> ngrams = generateNGrams(text);
+        docNGrams.put(docId, ngrams);
 
-    // 🔹 Metrics
-    private int hits = 0;
-    private int misses = 0;
-    private long totalLookupTime = 0;
-    private int totalRequests = 0;
-
-    public DNSCache(int capacity) {
-        this.capacity = capacity;
-
-        this.cache = new LinkedHashMap<String, DNSEntry>(capacity, 0.75f, true) {
-            protected boolean removeEldestEntry(Map.Entry<String, DNSEntry> eldest) {
-                return size() > DNSCache.this.capacity;
-            }
-        };
-
-        startCleanupThread();
-    }
-
-    // 🔹 Resolve domain
-    public synchronized String resolve(String domain) {
-        long startTime = System.nanoTime();
-        totalRequests++;
-
-        DNSEntry entry = cache.get(domain);
-
-        if (entry != null) {
-            if (!entry.isExpired()) {
-                hits++;
-                totalLookupTime += (System.nanoTime() - startTime);
-                return "Cache HIT → " + entry.ipAddress;
-            } else {
-                cache.remove(domain);
-            }
+        for (String gram : ngrams) {
+            index.putIfAbsent(gram, new HashSet<>());
+            index.get(gram).add(docId);
         }
-
-        // ❌ Cache miss → simulate upstream DNS query
-        misses++;
-        String newIP = queryUpstreamDNS(domain);
-
-        DNSEntry newEntry = new DNSEntry(domain, newIP, 5); // TTL = 5 sec (demo)
-        cache.put(domain, newEntry);
-
-        totalLookupTime += (System.nanoTime() - startTime);
-        return "Cache MISS → " + newIP;
     }
 
-    // 🔹 Simulated upstream DNS query
-    private String queryUpstreamDNS(String domain) {
-        try {
-            Thread.sleep(100); // simulate 100ms delay
-        } catch (InterruptedException e) {
-            e.printStackTrace();
+    // 🔹 Generate n-grams
+    private List<String> generateNGrams(String text) {
+        List<String> result = new ArrayList<>();
+        String[] words = text.toLowerCase().split("\\s+");
+
+        for (int i = 0; i <= words.length - N; i++) {
+            StringBuilder sb = new StringBuilder();
+            for (int j = 0; j < N; j++) {
+                sb.append(words[i + j]).append(" ");
+            }
+            result.add(sb.toString().trim());
         }
-        return "172.217." + new Random().nextInt(255) + "." + new Random().nextInt(255);
+        return result;
     }
 
-    // 🔹 Cleanup expired entries (runs in background)
-    private void startCleanupThread() {
-        Thread cleaner = new Thread(() -> {
-            while (true) {
-                try {
-                    Thread.sleep(2000); // run every 2 sec
+    // 🔹 Analyze new document
+    public void analyzeDocument(String docId, String text) {
+        List<String> ngrams = generateNGrams(text);
 
-                    synchronized (this) {
-                        Iterator<Map.Entry<String, DNSEntry>> it = cache.entrySet().iterator();
-                        while (it.hasNext()) {
-                            Map.Entry<String, DNSEntry> entry = it.next();
-                            if (entry.getValue().isExpired()) {
-                                it.remove();
-                            }
-                        }
-                    }
+        System.out.println("Analyzing: " + docId);
+        System.out.println("Extracted " + ngrams.size() + " n-grams");
 
-                } catch (InterruptedException e) {
-                    break;
+        // 🔹 Count matches per document
+        HashMap<String, Integer> matchCount = new HashMap<>();
+
+        for (String gram : ngrams) {
+            if (index.containsKey(gram)) {
+                for (String otherDoc : index.get(gram)) {
+                    matchCount.put(otherDoc, matchCount.getOrDefault(otherDoc, 0) + 1);
                 }
             }
-        });
+        }
 
-        cleaner.setDaemon(true);
-        cleaner.start();
-    }
+        // 🔹 Calculate similarity
+        for (String otherDoc : matchCount.keySet()) {
+            int matches = matchCount.get(otherDoc);
+            int total = ngrams.size();
 
-    // 🔹 Cache statistics
-    public synchronized void getCacheStats() {
-        double hitRate = totalRequests == 0 ? 0 : (hits * 100.0 / totalRequests);
-        double avgTimeMs = totalRequests == 0 ? 0 : (totalLookupTime / 1_000_000.0 / totalRequests);
+            double similarity = (matches * 100.0) / total;
 
-        System.out.println("\n📊 Cache Stats:");
-        System.out.println("Hits: " + hits);
-        System.out.println("Misses: " + misses);
-        System.out.printf("Hit Rate: %.2f%%\n", hitRate);
-        System.out.printf("Avg Lookup Time: %.2f ms\n", avgTimeMs);
+            System.out.println("→ Found " + matches + " matching n-grams with \"" + otherDoc + "\"");
+            System.out.printf("→ Similarity: %.1f%% ", similarity);
+
+            if (similarity > 60) {
+                System.out.println("(PLAGIARISM DETECTED)");
+            } else if (similarity > 10) {
+                System.out.println("(Suspicious)");
+            } else {
+                System.out.println("(Safe)");
+            }
+        }
     }
 }
 
 public class Assignment234 {
-    public static void main(String[] args) throws InterruptedException {
+    public static void main(String[] args) {
 
-        DNSCache dnsCache = new DNSCache(3); // capacity = 3 (LRU)
+        PlagiarismDetector detector = new PlagiarismDetector();
 
-        // 🔹 First request → MISS
-        System.out.println(dnsCache.resolve("google.com"));
+        // 🔹 Add existing documents
+        detector.addDocument("essay_089.txt",
+                "Artificial intelligence is transforming the world with modern technologies and innovations");
 
-        // 🔹 Second request → HIT
-        System.out.println(dnsCache.resolve("google.com"));
+        detector.addDocument("essay_092.txt",
+                "Machine learning and artificial intelligence are transforming the world with modern technologies");
 
-        // 🔹 More domains
-        System.out.println(dnsCache.resolve("yahoo.com"));
-        System.out.println(dnsCache.resolve("openai.com"));
+        // 🔹 New document to analyze
+        String newEssay = "Artificial intelligence is transforming the world with modern technologies";
 
-        // 🔹 Trigger LRU eviction
-        System.out.println(dnsCache.resolve("github.com"));
-
-        // 🔹 Wait for TTL expiry
-        System.out.println("\n⏳ Waiting for TTL to expire...");
-        Thread.sleep(6000);
-
-        // 🔹 Expired → MISS again
-        System.out.println(dnsCache.resolve("google.com"));
-
-        // 🔹 Stats
-        dnsCache.getCacheStats();
+        detector.analyzeDocument("essay_123.txt", newEssay);
     }
 }
