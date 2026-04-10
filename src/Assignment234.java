@@ -1,118 +1,99 @@
 import java.util.*;
-import java.time.LocalTime;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
 
-class Transaction {
-    String id;
-    double fee;
-    LocalTime timestamp;
+class InventorySystem {
 
-    Transaction(String id, double fee, String ts) {
-        this.id = id;
-        this.fee = fee;
-        this.timestamp = LocalTime.parse(ts);
+    // 🔹 Product stock (O(1) lookup)
+    private final ConcurrentHashMap<String, AtomicInteger> stockMap = new ConcurrentHashMap<>();
+
+    // 🔹 Waiting list (FIFO per product)
+    private final ConcurrentHashMap<String, ConcurrentLinkedQueue<Integer>> waitingList = new ConcurrentHashMap<>();
+
+    // 🔹 Initialize product
+    public void addProduct(String productId, int stock) {
+        stockMap.put(productId, new AtomicInteger(stock));
+        waitingList.put(productId, new ConcurrentLinkedQueue<>());
     }
 
-    @Override
-    public String toString() {
-        return id + ":" + fee + "@" + timestamp;
+    // 🔹 Instant stock check (O(1))
+    public int checkStock(String productId) {
+        AtomicInteger stock = stockMap.get(productId);
+        return (stock == null) ? 0 : stock.get();
+    }
+
+    // 🔹 Purchase item (thread-safe, O(1))
+    public String purchaseItem(String productId, int userId) {
+        AtomicInteger stock = stockMap.get(productId);
+
+        if (stock == null) {
+            return "Product not found";
+        }
+
+        while (true) {
+            int currentStock = stock.get();
+
+            // ✅ Stock available → try atomic decrement
+            if (currentStock > 0) {
+                if (stock.compareAndSet(currentStock, currentStock - 1)) {
+                    return "Success (User " + userId + "), Remaining: " + (currentStock - 1);
+                }
+            }
+            // ❌ Stock finished → add to waiting list
+            else {
+                ConcurrentLinkedQueue<Integer> queue = waitingList.get(productId);
+                queue.add(userId);
+                return "Out of stock → User " + userId +
+                        " added to waiting list at position #" + queue.size();
+            }
+        }
+    }
+
+    // 🔹 View waiting list
+    public void showWaitingList(String productId) {
+        Queue<Integer> queue = waitingList.get(productId);
+        System.out.println("Waiting List: " + queue);
     }
 }
 
 public class Assignment234 {
 
-    // 🔵 Bubble Sort (by fee)
-    public static void bubbleSortByFee(ArrayList<Transaction> list) {
-        int n = list.size();
-        int passes = 0, swaps = 0;
+    public static void main(String[] args) throws InterruptedException {
 
-        for (int i = 0; i < n - 1; i++) {
-            boolean swapped = false;
-            passes++;
+        InventorySystem system = new InventorySystem();
 
-            for (int j = 0; j < n - i - 1; j++) {
-                if (list.get(j).fee > list.get(j + 1).fee) {
-                    Transaction temp = list.get(j);
-                    list.set(j, list.get(j + 1));
-                    list.set(j + 1, temp);
+        String product = "IPHONE15_256GB";
 
-                    swaps++;
-                    swapped = true;
+        // 🔹 Add product with 100 units
+        system.addProduct(product, 100);
+
+        // 🔹 Check stock
+        System.out.println("Stock: " + system.checkStock(product) + " units available");
+
+        // 🔹 Simulate 50,000 concurrent users
+        int users = 50000;
+
+        ExecutorService executor = Executors.newFixedThreadPool(50);
+
+        for (int i = 1; i <= users; i++) {
+            int userId = i;
+
+            executor.execute(() -> {
+                String result = system.purchaseItem(product, userId);
+                // Print only few to avoid huge logs
+                if (userId <= 105 || userId > 49990) {
+                    System.out.println(result);
                 }
-            }
-
-            if (!swapped) break; // early termination
+            });
         }
 
-        System.out.println("Bubble Sort → Passes: " + passes + ", Swaps: " + swaps);
-    }
+        executor.shutdown();
+        executor.awaitTermination(1, TimeUnit.MINUTES);
 
-    // 🟢 Insertion Sort (by fee + timestamp)
-    public static void insertionSortByFeeAndTime(ArrayList<Transaction> list) {
-        for (int i = 1; i < list.size(); i++) {
-            Transaction key = list.get(i);
-            int j = i - 1;
+        // 🔹 Final stock
+        System.out.println("\nFinal Stock: " + system.checkStock(product));
 
-            while (j >= 0 && (
-                    list.get(j).fee > key.fee ||
-                            (list.get(j).fee == key.fee &&
-                                    list.get(j).timestamp.isAfter(key.timestamp))
-            )) {
-                list.set(j + 1, list.get(j));
-                j--;
-            }
-
-            list.set(j + 1, key);
-        }
-
-        System.out.println("Insertion Sort completed.");
-    }
-
-    // 🚨 Outlier detection (> $50)
-    public static ArrayList<Transaction> findOutliers(ArrayList<Transaction> list) {
-        ArrayList<Transaction> outliers = new ArrayList<>();
-
-        for (Transaction t : list) {
-            if (t.fee > 50) {
-                outliers.add(t);
-            }
-        }
-
-        return outliers;
-    }
-
-    // 🧪 Main method
-    public static void main(String[] args) {
-
-        ArrayList<Transaction> transactions = new ArrayList<>();
-
-        // Sample Input
-        transactions.add(new Transaction("id1", 10.5, "10:00"));
-        transactions.add(new Transaction("id2", 25.0, "09:30"));
-        transactions.add(new Transaction("id3", 5.0, "10:15"));
-
-        // Choose sorting strategy
-        if (transactions.size() <= 100) {
-            bubbleSortByFee(transactions);
-        } else if (transactions.size() <= 1000) {
-            insertionSortByFeeAndTime(transactions);
-        }
-
-        // Display sorted transactions
-        System.out.println("\nSorted Transactions:");
-        for (Transaction t : transactions) {
-            System.out.println(t);
-        }
-
-        // Outlier detection
-        ArrayList<Transaction> outliers = findOutliers(transactions);
-
-        System.out.println("\nHigh-fee outliers:");
-        if (outliers.isEmpty()) {
-            System.out.println("None");
-        } else {
-            for (Transaction t : outliers) {
-                System.out.println(t);
-            }
-        }
+        // 🔹 Waiting list preview
+        system.showWaitingList(product);
     }
 }
